@@ -3,12 +3,15 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/shema-boris/AdaptiveLoad/internal/health"
 )
 
 func TestDecode(t *testing.T) {
 	const valid = "listen: '127.0.0.1:8080'\nbackends: ['http://localhost:8081/', 'https://[::1]:8443']\n"
 	cfg, err := decode(strings.NewReader(valid))
-	if err != nil || cfg.Listen != "127.0.0.1:8080" || len(cfg.Backends) != 2 {
+	if err != nil || cfg.Listen != "127.0.0.1:8080" || len(cfg.Backends) != 2 || cfg.Health != health.Defaults() {
 		t.Fatalf("decode valid config: %+v, %v", cfg, err)
 	}
 	for _, input := range []string{
@@ -17,6 +20,24 @@ func TestDecode(t *testing.T) {
 	} {
 		if _, err := decode(strings.NewReader(input)); err == nil {
 			t.Errorf("accepted invalid YAML %q", input)
+		}
+	}
+}
+
+func TestHealthSettings(t *testing.T) {
+	const base = "listen: ':8080'\nbackends: ['http://localhost']\nhealth:\n"
+	cfg, err := decode(strings.NewReader(base + "  interval: 500ms\n  success_threshold: 3\n"))
+	want := health.Defaults()
+	want.Interval, want.SuccessThreshold = 500*time.Millisecond, 3
+	if err != nil || cfg.Health != want {
+		t.Fatalf("got %+v, %v; want %+v", cfg.Health, err, want)
+	}
+	for _, field := range []string{
+		"interval: 0s", "timeout: -1s", "timeout: invalid", "timeout: 2",
+		"failure_threshold: 0", "success_threshold: -1", "unexpected: true",
+	} {
+		if _, err := decode(strings.NewReader(base + "  " + field + "\n")); err == nil {
+			t.Errorf("accepted invalid health field %q", field)
 		}
 	}
 }

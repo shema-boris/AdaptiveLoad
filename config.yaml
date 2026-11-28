@@ -3,3 +3,8 @@ backends:
   - "http://127.0.0.1:8081"
   - "http://127.0.0.1:8082"
   - "http://127.0.0.1:8083"
+health:
+  interval: 2s
+  timeout: 750ms
+  failure_threshold: 2
+  success_threshold: 2

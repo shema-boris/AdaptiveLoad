@@ -16,6 +16,11 @@ import (
 func Run(addr string, handler http.Handler) error {
 	signals, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
+	return RunContext(signals, addr, handler)
+}
+
+// RunContext stops accepting new requests on cancellation and drains active ones.
+func RunContext(ctx context.Context, addr string, handler http.Handler) error {
 
 	requests, cancel := context.WithCancel(context.Background())
 	defer cancel()
@@ -31,14 +36,17 @@ func Run(addr string, handler http.Handler) error {
 		return err
 	}
 	log.Printf("listening on %s", listener.Addr())
+	return serve(ctx, srv, listener, cancel)
+}
+
+func serve(ctx context.Context, srv *http.Server, listener net.Listener, cancel context.CancelFunc) error {
 	done := make(chan error, 1)
 	go func() { done <- srv.Serve(listener) }()
 
 	select {
 	case err := <-done:
 		return err
-	case <-signals.Done():
-		stop()
+	case <-ctx.Done():
 		log.Print("shutting down")
 	}
 	deadline, release := context.WithTimeout(context.Background(), 15*time.Second)

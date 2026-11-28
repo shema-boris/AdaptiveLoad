@@ -10,17 +10,20 @@ import (
 	"net/url"
 	"time"
 
-	"github.com/shema-boris/AdaptiveLoad/internal/balancer"
+	"github.com/shema-boris/AdaptiveLoad/internal/health"
 )
 
 type Handler struct {
-	targets   []url.URL
 	upstreams []*httputil.ReverseProxy
-	selector  *balancer.RoundRobin
+	monitor   *health.Monitor
 	transport *http.Transport
 }
 
 func New(targets []url.URL) *Handler {
+	return NewWithHealth(targets, health.Defaults())
+}
+
+func NewWithHealth(targets []url.URL, settings health.Settings) *Handler {
 	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2:     true,
@@ -32,11 +35,10 @@ func New(targets []url.URL) *Handler {
 		ExpectContinueTimeout: time.Second,
 	}
 	h := &Handler{
-		targets:   append([]url.URL(nil), targets...),
-		selector:  balancer.New(len(targets)),
+		monitor:   health.New(targets, settings, transport),
 		transport: transport,
 	}
-	for _, target := range h.targets {
+	for _, target := range targets {
 		h.upstreams = append(h.upstreams, &httputil.ReverseProxy{
 			Transport: transport,
 			Rewrite: func(r *httputil.ProxyRequest) {
@@ -62,62 +64,34 @@ func New(targets []url.URL) *Handler {
 	return h
 }
 
+// Monitor runs active health checking until ctx is canceled.
+func (h *Handler) Monitor(ctx context.Context) {
+	h.monitor.Run(ctx)
+}
+
 func (h *Handler) CloseIdleConnections() {
 	h.transport.CloseIdleConnections()
 }
 
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.URL.Path == "/healthz" {
+	if r.URL.Path == "/healthz" || r.URL.Path == "/readyz" {
 		if r.Method != http.MethodGet && r.Method != http.MethodHead {
 			w.Header().Set("Allow", "GET, HEAD")
 			http.Error(w, "method not allowed", http.StatusMethodNotAllowed)
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		if h.available(r.Context()) {
+		if r.URL.Path == "/healthz" || h.monitor.Ready() {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		http.Error(w, "no backend available", http.StatusServiceUnavailable)
 		return
 	}
-	index, ok := h.selector.Next()
+	index, ok := h.monitor.Next()
 	if !ok {
 		http.Error(w, "no backend available", http.StatusServiceUnavailable)
 		return
 	}
 	h.upstreams[index].ServeHTTP(w, r)
-}
-
-func (h *Handler) available(ctx context.Context) bool {
-	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
-	defer cancel()
-	results := make(chan bool, len(h.targets))
-	for _, target := range h.targets {
-		go func() {
-			req, err := http.NewRequestWithContext(ctx, http.MethodHead, target.String(), nil)
-			if err != nil {
-				results <- false
-				return
-			}
-			resp, err := h.transport.RoundTrip(req)
-			if err != nil {
-				results <- false
-				return
-			}
-			resp.Body.Close()
-			results <- resp.StatusCode < 500
-		}()
-	}
-	for range h.targets {
-		select {
-		case ok := <-results:
-			if ok {
-				return true
-			}
-		case <-ctx.Done():
-			return false
-		}
-	}
-	return false
 }

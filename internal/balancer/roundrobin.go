@@ -14,12 +14,22 @@ func New(size int) *RoundRobin {
 }
 
 func (rr *RoundRobin) Next() (int, bool) {
+	return rr.NextEligible(func(int) bool { return true })
+}
+
+// NextEligible advances the cursor to the next eligible backend.
+func (rr *RoundRobin) NextEligible(eligible func(int) bool) (int, bool) {
 	if rr.size <= 0 {
 		return 0, false
 	}
 	rr.mu.Lock()
-	index := rr.next
-	rr.next = (index + 1) % rr.size
-	rr.mu.Unlock()
-	return index, true
+	defer rr.mu.Unlock()
+	for range rr.size {
+		index := rr.next
+		rr.next = (index + 1) % rr.size
+		if eligible(index) {
+			return index, true
+		}
+	}
+	return 0, false
 }

@@ -9,12 +9,14 @@ import (
 	"strings"
 
 	"github.com/shema-boris/AdaptiveLoad/internal/backend"
+	"github.com/shema-boris/AdaptiveLoad/internal/health"
 	"gopkg.in/yaml.v3"
 )
 
 type Config struct {
 	Listen   string
 	Backends []url.URL
+	Health   health.Settings
 }
 
 func ValidateListen(addr string) error {
@@ -38,9 +40,11 @@ func Load(path string) (Config, error) {
 
 func decode(r io.Reader) (Config, error) {
 	var raw struct {
-		Listen   string   `yaml:"listen"`
-		Backends []string `yaml:"backends"`
+		Listen   string          `yaml:"listen"`
+		Backends []string        `yaml:"backends"`
+		Health   health.Settings `yaml:"health"`
 	}
+	raw.Health = health.Defaults()
 	decoder := yaml.NewDecoder(r)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&raw); err != nil {
@@ -56,7 +60,10 @@ func decode(r io.Reader) (Config, error) {
 	if len(raw.Backends) == 0 {
 		return Config{}, fmt.Errorf("configure at least one backend")
 	}
-	cfg := Config{Listen: raw.Listen}
+	if err := raw.Health.Validate(); err != nil {
+		return Config{}, fmt.Errorf("invalid health settings: %w", err)
+	}
+	cfg := Config{Listen: raw.Listen, Health: raw.Health}
 	for i, rawURL := range raw.Backends {
 		target, err := backend.Parse(rawURL)
 		if err != nil {

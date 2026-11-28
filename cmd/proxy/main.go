@@ -1,8 +1,12 @@
 package main
 
 import (
+	"context"
 	"flag"
 	"log"
+	"os"
+	"os/signal"
+	"syscall"
 
 	"github.com/shema-boris/AdaptiveLoad/internal/config"
 	"github.com/shema-boris/AdaptiveLoad/internal/proxy"
@@ -17,8 +21,16 @@ func main() {
 	if err != nil {
 		log.Fatal(err)
 	}
-	handler := proxy.New(cfg.Backends)
-	err = server.Run(cfg.Listen, handler)
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	handler := proxy.NewWithHealth(cfg.Backends, cfg.Health)
+	monitorDone := make(chan struct{})
+	go func() {
+		defer close(monitorDone)
+		handler.Monitor(ctx)
+	}()
+	err = server.RunContext(ctx, cfg.Listen, handler)
+	stop()
+	<-monitorDone
 	handler.CloseIdleConnections()
 	if err != nil {
 		log.Fatal(err)

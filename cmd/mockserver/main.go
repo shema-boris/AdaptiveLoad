@@ -5,6 +5,9 @@ import (
 	"fmt"
 	"log"
 	"net/http"
+	"os"
+	"strconv"
+	"strings"
 	"time"
 
 	"github.com/shema-boris/AdaptiveLoad/internal/config"
@@ -16,6 +19,9 @@ func main() {
 	id := flag.String("id", "backend-1", "backend identity returned in the response")
 	delay := flag.Duration("delay", 0, "artificial response delay, such as 200ms")
 	status := flag.Int("status", http.StatusOK, "response status, either 200 or an HTTP error (400–599)")
+	healthStatus := flag.Int("health-status", 0, "HEAD / status, or 0 to use -status")
+	healthDelay := flag.Duration("health-delay", -1, "HEAD / delay, or -1ns to use -delay")
+	healthFile := flag.String("health-status-file", "", "optional file containing the current HEAD / status")
 	flag.Parse()
 
 	if err := config.ValidateListen(*listen); err != nil {
@@ -24,9 +30,24 @@ func main() {
 	if *delay < 0 || (*status != http.StatusOK && (*status < 400 || *status > 599)) {
 		log.Fatal("delay must be non-negative and status must be 200 or 400–599")
 	}
+	if (*healthStatus != 0 && !validHealthStatus(*healthStatus)) || *healthDelay < -1 {
+		log.Fatal("health-status must be 0 or 200–599, and health-delay must be -1ns or non-negative")
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if *delay > 0 {
-			timer := time.NewTimer(*delay)
+		responseDelay, code := *delay, *status
+		if r.Method == http.MethodHead && r.URL.Path == "/" {
+			if *healthDelay >= 0 {
+				responseDelay = *healthDelay
+			}
+			if *healthStatus != 0 {
+				code = *healthStatus
+			}
+			if *healthFile != "" {
+				code = readHealthStatus(*healthFile)
+			}
+		}
+		if responseDelay > 0 {
+			timer := time.NewTimer(responseDelay)
 			defer timer.Stop()
 			select {
 			case <-r.Context().Done():
@@ -36,10 +57,26 @@ func main() {
 		}
 		w.Header().Set("Content-Type", "text/plain; charset=utf-8")
 		w.Header().Set("X-Backend-ID", *id)
-		w.WriteHeader(*status)
+		w.WriteHeader(code)
 		fmt.Fprintln(w, *id)
 	})
 	if err := server.Run(*listen, handler); err != nil {
 		log.Fatal(err)
 	}
+}
+
+func validHealthStatus(status int) bool {
+	return status >= 200 && status <= 599
+}
+
+func readHealthStatus(path string) int {
+	raw, err := os.ReadFile(path)
+	if err != nil {
+		return http.StatusServiceUnavailable
+	}
+	code, err := strconv.Atoi(strings.TrimSpace(string(raw)))
+	if err != nil || !validHealthStatus(code) {
+		return http.StatusServiceUnavailable
+	}
+	return code
 }
