@@ -8,3 +8,12 @@ health:
   timeout: 750ms
   failure_threshold: 2
   success_threshold: 2
+routing:
+  strategy: round_robin
+  ewma_alpha: 0.2
+  load_sensitivity: 1
+circuit_breaker:
+  failure_threshold: 3
+  cooldown: 10s
+  half_open_limit: 1
+  half_open_successes: 2

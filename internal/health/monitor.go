@@ -78,6 +78,14 @@ func (m *Monitor) Next() (int, bool) {
 	return m.selector.NextEligible(func(index int) bool { return m.states[index].Healthy })
 }
 
+// WithEligibility provides a consistent health view during a routing decision.
+// The callback must finish without network I/O and must not retain the predicate.
+func (m *Monitor) WithEligibility(use func(healthy func(int) bool)) {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	use(func(index int) bool { return m.states[index].Healthy })
+}
+
 func (m *Monitor) Ready() bool {
 	m.mu.RLock()
 	defer m.mu.RUnlock()

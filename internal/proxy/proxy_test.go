@@ -15,6 +15,7 @@ import (
 	"time"
 
 	"github.com/shema-boris/AdaptiveLoad/internal/backend"
+	"github.com/shema-boris/AdaptiveLoad/internal/balancer"
 	"github.com/shema-boris/AdaptiveLoad/internal/health"
 )
 
@@ -36,6 +37,11 @@ func startProxy(t *testing.T, origins ...string) string {
 
 func startMonitoredProxy(t *testing.T, settings health.Settings, origins ...string) (*Handler, string) {
 	t.Helper()
+	return startConfiguredProxy(t, settings, balancer.DefaultRouting(), balancer.DefaultBreaker(), origins...)
+}
+
+func startConfiguredProxy(t *testing.T, settings health.Settings, routing balancer.RoutingSettings, breaker balancer.BreakerSettings, origins ...string) (*Handler, string) {
+	t.Helper()
 	var targets []url.URL
 	for _, origin := range origins {
 		target, err := backend.Parse(origin)
@@ -44,7 +50,7 @@ func startMonitoredProxy(t *testing.T, settings health.Settings, origins ...stri
 		}
 		targets = append(targets, target)
 	}
-	handler := NewWithHealth(targets, settings)
+	handler := NewWithRouting(targets, settings, routing, breaker)
 	t.Cleanup(handler.CloseIdleConnections)
 	srv := httptest.NewServer(handler)
 	t.Cleanup(srv.Close)

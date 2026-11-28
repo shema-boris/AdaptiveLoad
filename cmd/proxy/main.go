@@ -22,7 +22,7 @@ func main() {
 		log.Fatal(err)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	handler := proxy.NewWithHealth(cfg.Backends, cfg.Health)
+	handler := proxy.NewWithRouting(cfg.Backends, cfg.Health, cfg.Routing, cfg.Breaker)
 	monitorDone := make(chan struct{})
 	go func() {
 		defer close(monitorDone)

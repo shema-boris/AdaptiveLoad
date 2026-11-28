@@ -7,8 +7,10 @@ import (
 	"net/url"
 	"os"
 	"strings"
+	"time"
 
 	"github.com/shema-boris/AdaptiveLoad/internal/backend"
+	"github.com/shema-boris/AdaptiveLoad/internal/balancer"
 	"github.com/shema-boris/AdaptiveLoad/internal/health"
 	"gopkg.in/yaml.v3"
 )
@@ -17,6 +19,23 @@ type Config struct {
 	Listen   string
 	Backends []url.URL
 	Health   health.Settings
+	Routing  balancer.RoutingSettings
+	Breaker  balancer.BreakerSettings
+}
+
+// yamlInt rejects floats, which yaml.v3 otherwise truncates when decoding into int.
+type yamlInt int
+
+func (n *yamlInt) UnmarshalYAML(node *yaml.Node) error {
+	if node.ShortTag() != "!!int" {
+		return fmt.Errorf("line %d: expected an integer", node.Line)
+	}
+	var value int
+	if err := node.Decode(&value); err != nil {
+		return err
+	}
+	*n = yamlInt(value)
+	return nil
 }
 
 func ValidateListen(addr string) error {
@@ -40,11 +59,24 @@ func Load(path string) (Config, error) {
 
 func decode(r io.Reader) (Config, error) {
 	var raw struct {
-		Listen   string          `yaml:"listen"`
-		Backends []string        `yaml:"backends"`
-		Health   health.Settings `yaml:"health"`
+		Listen   string                   `yaml:"listen"`
+		Backends []string                 `yaml:"backends"`
+		Health   health.Settings          `yaml:"health"`
+		Routing  balancer.RoutingSettings `yaml:"routing"`
+		Breaker  struct {
+			FailureThreshold  yamlInt       `yaml:"failure_threshold"`
+			Cooldown          time.Duration `yaml:"cooldown"`
+			HalfOpenLimit     yamlInt       `yaml:"half_open_limit"`
+			HalfOpenSuccesses yamlInt       `yaml:"half_open_successes"`
+		} `yaml:"circuit_breaker"`
 	}
 	raw.Health = health.Defaults()
+	raw.Routing = balancer.DefaultRouting()
+	defaultBreaker := balancer.DefaultBreaker()
+	raw.Breaker.FailureThreshold = yamlInt(defaultBreaker.FailureThreshold)
+	raw.Breaker.Cooldown = defaultBreaker.Cooldown
+	raw.Breaker.HalfOpenLimit = yamlInt(defaultBreaker.HalfOpenLimit)
+	raw.Breaker.HalfOpenSuccesses = yamlInt(defaultBreaker.HalfOpenSuccesses)
 	decoder := yaml.NewDecoder(r)
 	decoder.KnownFields(true)
 	if err := decoder.Decode(&raw); err != nil {
@@ -63,7 +95,17 @@ func decode(r io.Reader) (Config, error) {
 	if err := raw.Health.Validate(); err != nil {
 		return Config{}, fmt.Errorf("invalid health settings: %w", err)
 	}
-	cfg := Config{Listen: raw.Listen, Health: raw.Health}
+	if err := raw.Routing.Validate(); err != nil {
+		return Config{}, fmt.Errorf("invalid routing settings: %w", err)
+	}
+	breaker := balancer.BreakerSettings{
+		FailureThreshold: int(raw.Breaker.FailureThreshold), Cooldown: raw.Breaker.Cooldown,
+		HalfOpenLimit: int(raw.Breaker.HalfOpenLimit), HalfOpenSuccesses: int(raw.Breaker.HalfOpenSuccesses),
+	}
+	if err := breaker.Validate(); err != nil {
+		return Config{}, fmt.Errorf("invalid circuit breaker settings: %w", err)
+	}
+	cfg := Config{Listen: raw.Listen, Health: raw.Health, Routing: raw.Routing, Breaker: breaker}
 	for i, rawURL := range raw.Backends {
 		target, err := backend.Parse(rawURL)
 		if err != nil {

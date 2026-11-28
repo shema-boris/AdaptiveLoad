@@ -10,12 +10,18 @@ import (
 	"net/url"
 	"time"
 
+	"github.com/shema-boris/AdaptiveLoad/internal/balancer"
 	"github.com/shema-boris/AdaptiveLoad/internal/health"
 )
 
+const trialTimeout = 30 * time.Second
+
 type Handler struct {
 	upstreams []*httputil.ReverseProxy
+	origins   []string
 	monitor   *health.Monitor
+	router    *balancer.Router
+	strategy  string
 	transport *http.Transport
 }
 
@@ -24,6 +30,10 @@ func New(targets []url.URL) *Handler {
 }
 
 func NewWithHealth(targets []url.URL, settings health.Settings) *Handler {
+	return NewWithRouting(targets, settings, balancer.DefaultRouting(), balancer.DefaultBreaker())
+}
+
+func NewWithRouting(targets []url.URL, settings health.Settings, routing balancer.RoutingSettings, breaker balancer.BreakerSettings) *Handler {
 	transport := &http.Transport{
 		DialContext:           (&net.Dialer{Timeout: 3 * time.Second, KeepAlive: 30 * time.Second}).DialContext,
 		ForceAttemptHTTP2:     true,
@@ -36,11 +46,14 @@ func NewWithHealth(targets []url.URL, settings health.Settings) *Handler {
 	}
 	h := &Handler{
 		monitor:   health.New(targets, settings, transport),
+		router:    balancer.NewRouter(len(targets), routing, breaker),
+		strategy:  routing.Strategy,
 		transport: transport,
 	}
 	for _, target := range targets {
+		h.origins = append(h.origins, target.String())
 		h.upstreams = append(h.upstreams, &httputil.ReverseProxy{
-			Transport: transport,
+			Transport: observingTransport{base: transport},
 			Rewrite: func(r *httputil.ProxyRequest) {
 				r.SetURL(&target)
 				r.Out.URL.Opaque = ""
@@ -48,12 +61,13 @@ func NewWithHealth(targets []url.URL, settings health.Settings) *Handler {
 				r.SetXForwarded()
 			},
 			ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-				if r.Context().Err() != nil {
+				o, _ := r.Context().Value(observationKey{}).(*observation)
+				if o != nil && o.client.Err() != nil {
 					return
 				}
 				log.Printf("upstream %s: %v", target.Host, err)
 				var timeout net.Error
-				if errors.As(err, &timeout) && timeout.Timeout() {
+				if errors.Is(r.Context().Err(), context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {
 					http.Error(w, "gateway timeout", http.StatusGatewayTimeout)
 					return
 				}
@@ -81,17 +95,76 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		w.Header().Set("Cache-Control", "no-store")
-		if r.URL.Path == "/healthz" || h.monitor.Ready() {
+		if r.URL.Path == "/healthz" || h.ready() {
 			w.WriteHeader(http.StatusOK)
 			return
 		}
 		http.Error(w, "no backend available", http.StatusServiceUnavailable)
 		return
 	}
-	index, ok := h.monitor.Next()
+	if r.Context().Err() != nil {
+		return
+	}
+	var assignment balancer.Assignment
+	var ok bool
+	h.monitor.WithEligibility(func(healthy func(int) bool) {
+		assignment, ok = h.router.Acquire(time.Now(), healthy)
+	})
 	if !ok {
 		http.Error(w, "no backend available", http.StatusServiceUnavailable)
 		return
 	}
-	h.upstreams[index].ServeHTTP(w, r)
+	start := time.Now()
+	client := r.Context()
+	upstream := client
+	if assignment.Trial {
+		var cancel context.CancelFunc
+		upstream, cancel = context.WithTimeout(client, trialTimeout)
+		defer cancel()
+		deadline, _ := upstream.Deadline()
+		controller := http.NewResponseController(w)
+		if controller.SetReadDeadline(deadline) == nil {
+			defer controller.SetReadDeadline(time.Time{})
+		}
+		if controller.SetWriteDeadline(deadline.Add(time.Second)) == nil {
+			defer controller.SetWriteDeadline(time.Time{})
+		}
+	}
+	observed := observation{client: client}
+	defer func() {
+		now := time.Now()
+		h.router.Complete(assignment, observed.outcome(upstream), now.Sub(start), observed.headerLatency, now)
+	}()
+	ctx := context.WithValue(upstream, observationKey{}, &observed)
+	h.upstreams[assignment.Index].ServeHTTP(w, r.WithContext(ctx))
+}
+
+func (h *Handler) ready() bool {
+	var ready bool
+	h.monitor.WithEligibility(func(healthy func(int) bool) {
+		ready = h.router.Ready(time.Now(), healthy)
+	})
+	return ready
+}
+
+type BackendSnapshot struct {
+	Origin  string
+	Healthy bool
+	balancer.BackendStats
+}
+
+type RoutingSnapshot struct {
+	Strategy string
+	Backends []BackendSnapshot
+}
+
+// Snapshot returns diagnostic counters without exposing a public HTTP endpoint.
+func (h *Handler) Snapshot() RoutingSnapshot {
+	snapshot := RoutingSnapshot{Strategy: h.strategy, Backends: make([]BackendSnapshot, len(h.origins))}
+	h.monitor.WithEligibility(func(healthy func(int) bool) {
+		for i, stats := range h.router.Snapshot() {
+			snapshot.Backends[i] = BackendSnapshot{Origin: h.origins[i], Healthy: healthy(i), BackendStats: stats}
+		}
+	})
+	return snapshot
 }

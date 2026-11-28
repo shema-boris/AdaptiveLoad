@@ -5,6 +5,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/shema-boris/AdaptiveLoad/internal/balancer"
 	"github.com/shema-boris/AdaptiveLoad/internal/health"
 )
 
@@ -14,12 +15,39 @@ func TestDecode(t *testing.T) {
 	if err != nil || cfg.Listen != "127.0.0.1:8080" || len(cfg.Backends) != 2 || cfg.Health != health.Defaults() {
 		t.Fatalf("decode valid config: %+v, %v", cfg, err)
 	}
+	if cfg.Routing != balancer.DefaultRouting() || cfg.Breaker != balancer.DefaultBreaker() {
+		t.Fatal("legacy config did not retain the routing and breaker defaults")
+	}
 	for _, input := range []string{
 		"", "listen: ':8080'\nbackends: []", valid + "unknown: true\n",
 		valid + "---\n{}", valid + "listen: ':8080'\n",
 	} {
 		if _, err := decode(strings.NewReader(input)); err == nil {
 			t.Errorf("accepted invalid YAML %q", input)
+		}
+	}
+}
+
+func TestRoutingAndBreakerSettings(t *testing.T) {
+	const base = "listen: ':8080'\nbackends: ['http://localhost']\n"
+	cfg, err := decode(strings.NewReader(base + "routing:\n  strategy: ewma\n  ewma_alpha: 0.5\n  load_sensitivity: 0\ncircuit_breaker:\n  cooldown: 1s\n  half_open_limit: 2\n"))
+	wantRouting := balancer.RoutingSettings{Strategy: balancer.StrategyEWMA, EWMAAlpha: 0.5}
+	wantBreaker := balancer.DefaultBreaker()
+	wantBreaker.Cooldown, wantBreaker.HalfOpenLimit = time.Second, 2
+	if err != nil || cfg.Routing != wantRouting || cfg.Breaker != wantBreaker {
+		t.Fatalf("unexpected config %+v: %v", cfg, err)
+	}
+	for _, section := range []string{
+		"routing:\n  strategy: unknown", "routing:\n  ewma_alpha: 0",
+		"routing:\n  ewma_alpha: .nan", "routing:\n  ewma_alpha: 1.1",
+		"routing:\n  load_sensitivity: -1", "routing:\n  load_sensitivity: .inf",
+		"routing:\n  typo: 1", "circuit_breaker:\n  cooldown: 0s",
+		"circuit_breaker:\n  failure_threshold: -1", "circuit_breaker:\n  half_open_limit: 0",
+		"circuit_breaker:\n  half_open_successes: 0", "circuit_breaker:\n  cooldown: 5",
+		"circuit_breaker:\n  failure_threshold: 1.5", "circuit_breaker:\n  half_open_limit: 2.0",
+	} {
+		if _, err := decode(strings.NewReader(base + section)); err == nil {
+			t.Errorf("accepted invalid settings %q", section)
 		}
 	}
 }
