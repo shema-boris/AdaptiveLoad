@@ -170,6 +170,10 @@ Circuit state is local to the proxy process and independent of active probe resu
 
 `Handler.Snapshot()` provides internal diagnostics with strategy, configured origin, probe eligibility, selection counts, last selection time, forwarding duration, upstream response-header duration, in-flight counts, EWMA, and circuit state and transition counts. Ranked selection scans the configured list, and all forwarding and probes run outside routing locks.
 
+## Reproduce the benchmarks
+
+The standalone Go load generator and the six-scenario comparison suite are documented in the [benchmark guide](benchmarks/README.md). The suite writes raw JSON and CSV, exact proxy settings, fault timelines, and a comparative Markdown report.
+
 ## Format and test
 
 ```powershell

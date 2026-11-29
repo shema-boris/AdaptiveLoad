@@ -23,6 +23,7 @@ func main() {
 	healthStatus := flag.Int("health-status", 0, "HEAD / status, or 0 to use -status")
 	healthDelay := flag.Duration("health-delay", -1, "HEAD / delay, or -1ns to use -delay")
 	healthFile := flag.String("health-status-file", "", "optional file containing the current HEAD / status")
+	capacity := flag.Int("max-concurrency", 0, "maximum concurrent regular responses, or 0 for unlimited")
 	flag.Parse()
 
 	if err := config.ValidateListen(*listen); err != nil {
@@ -34,9 +35,25 @@ func main() {
 	if (*healthStatus != 0 && !validStatus(*healthStatus)) || *healthDelay < -1 {
 		log.Fatal("health-status must be 0 or 200–599, and health-delay must be -1ns or non-negative")
 	}
+	if *capacity < 0 {
+		log.Fatal("max-concurrency must be non-negative")
+	}
+	var slots chan struct{}
+	if *capacity > 0 {
+		slots = make(chan struct{}, *capacity)
+	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		responseDelay, code := *delay, *status
-		if r.Method == http.MethodHead && r.URL.Path == "/" {
+		isHealth := r.Method == http.MethodHead && r.URL.Path == "/"
+		if !isHealth && slots != nil {
+			select {
+			case slots <- struct{}{}:
+				defer func() { <-slots }()
+			case <-r.Context().Done():
+				return
+			}
+		}
+		if isHealth {
 			if *healthDelay >= 0 {
 				responseDelay = *healthDelay
 			}

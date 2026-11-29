@@ -1,0 +1,115 @@
+{
+  "arch": "amd64",
+  "go_memory_limit_bytes": 9223372036854775807,
+  "go_version": "go1.26.2",
+  "gogc": "",
+  "gomaxprocs": 4,
+  "host": {
+    "physical_memory_bytes": 17049022464,
+    "processor": "Intel64 Family 6 Model 142 Stepping 9, GenuineIntel"
+  },
+  "host_resource_caps": "no affinity, CPU quota or process memory limit applied by the suite; external caps are unknown",
+  "load_concurrency_limit": 32,
+  "load_settings": {
+    "url": "http://127.0.0.1:8080/demo",
+    "rate_rps": 80,
+    "concurrency": 32,
+    "duration_ns": 2000000000,
+    "warmup_ns": 400000000,
+    "timeout_ns": 500000000,
+    "burst": false
+  },
+  "logical_cpus_available": 4,
+  "mock_executable": "C:\\Users\\HP\\boris\\AdaptiveLoad\\bin\\mockserver.exe",
+  "os": "windows",
+  "repetitions_per_strategy": 5,
+  "started_at": "2026-11-28T23:58:42.6103681Z",
+  "workloads": [
+    {
+      "name": "equal",
+      "delays_ns": [
+        8000000,
+        8000000,
+        8000000
+      ],
+      "capacity": [
+        0,
+        0,
+        0
+      ],
+      "burst": false
+    },
+    {
+      "name": "slow_backend",
+      "delays_ns": [
+        8000000,
+        8000000,
+        60000000
+      ],
+      "capacity": [
+        0,
+        0,
+        0
+      ],
+      "burst": false
+    },
+    {
+      "name": "unequal_capacity",
+      "delays_ns": [
+        55000000,
+        55000000,
+        55000000
+      ],
+      "capacity": [
+        1,
+        3,
+        6
+      ],
+      "burst": false
+    },
+    {
+      "name": "terminated",
+      "delays_ns": [
+        8000000,
+        8000000,
+        8000000
+      ],
+      "capacity": [
+        0,
+        0,
+        0
+      ],
+      "burst": false,
+      "fault": "terminate"
+    },
+    {
+      "name": "bursty",
+      "delays_ns": [
+        8000000,
+        8000000,
+        8000000
+      ],
+      "capacity": [
+        0,
+        0,
+        0
+      ],
+      "burst": true
+    },
+    {
+      "name": "recovery",
+      "delays_ns": [
+        8000000,
+        8000000,
+        8000000
+      ],
+      "capacity": [
+        0,
+        0,
+        0
+      ],
+      "burst": false,
+      "fault": "degrade_restore"
+    }
+  ]
+}
